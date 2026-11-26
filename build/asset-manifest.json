@@ -1,13 +1,13 @@
 {
   "files": {
     "main.css": "/horoz-msts-side-plugin/build/static/css/main.dba31bbf.css",
-    "main.js": "/horoz-msts-side-plugin/build/static/js/main.4113d28a.js",
+    "main.js": "/horoz-msts-side-plugin/build/static/js/main.a09cba54.js",
     "index.html": "/horoz-msts-side-plugin/build/index.html",
     "main.dba31bbf.css.map": "/horoz-msts-side-plugin/build/static/css/main.dba31bbf.css.map",
-    "main.4113d28a.js.map": "/horoz-msts-side-plugin/build/static/js/main.4113d28a.js.map"
+    "main.a09cba54.js.map": "/horoz-msts-side-plugin/build/static/js/main.a09cba54.js.map"
   },
   "entrypoints": [
     "static/css/main.dba31bbf.css",
-    "static/js/main.4113d28a.js"
+    "static/js/main.a09cba54.js"
   ]
 }
