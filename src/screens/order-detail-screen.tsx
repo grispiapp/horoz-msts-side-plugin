@@ -1,20 +1,28 @@
 import { ArrowLeftIcon } from "@radix-ui/react-icons";
-import { FC, useCallback, useEffect, useState } from "react";
+import { FC, useCallback, useEffect, useMemo, useState } from "react";
 
 import { getOrderDetail } from "@/api/msts.api";
 import { DetailRow, DetailSection } from "@/components/detail-section";
 import { Button } from "@/components/ui/button";
-import { buildTicketFields, formatAddress } from "@/lib/ticket-fields";
-import { formatMstsDate } from "@/lib/utils";
+import {
+  changedFieldKeys,
+  FIELDS,
+  formatAddress,
+  PlannedField,
+  planTicketFields,
+} from "@/lib/ticket-fields";
+import { cn, formatMstsDate } from "@/lib/utils";
 import { isApiError } from "@/types/api.type";
+import { Ticket } from "@/types/grispi.type";
 import { MstsLocation, MstsOrderDetail, MstsParty } from "@/types/msts.type";
 
 interface OrderDetailScreenProps {
   code: string;
   phone: string | null;
   currentCode: string | null;
+  ticket: Ticket | null;
   onBack: () => void;
-  onSend: (fields: ReturnType<typeof buildTicketFields>, code: string) => Promise<boolean>;
+  onSend: (plan: PlannedField[], code: string) => Promise<boolean>;
 }
 
 type DetailState =
@@ -30,11 +38,12 @@ function formatExpected(place: MstsLocation): string | null {
   return [formatMstsDate(place.expectedDate), window].filter(Boolean).join(", ");
 }
 
-const PartyRows: FC<{ party: MstsParty }> = ({ party }) => (
+// Sender and receiver are sent as one text field each, so the whole block changes together
+const PartyRows: FC<{ party: MstsParty; changed: boolean }> = ({ party, changed }) => (
   <>
-    <DetailRow label="Ad">{party.name}</DetailRow>
-    <DetailRow label="Telefon">{party.phone}</DetailRow>
-    <DetailRow label="Adres">{formatAddress(party)}</DetailRow>
+    <DetailRow label="Ad" changed={changed}>{party.name}</DetailRow>
+    <DetailRow label="Telefon" changed={changed}>{party.phone}</DetailRow>
+    <DetailRow label="Adres" changed={changed}>{formatAddress(party)}</DetailRow>
     <DetailRow label="Şube">{party.branch}</DetailRow>
   </>
 );
@@ -43,6 +52,7 @@ export const OrderDetailScreen: FC<OrderDetailScreenProps> = ({
   code,
   phone,
   currentCode,
+  ticket,
   onBack,
   onSend,
 }) => {
@@ -81,6 +91,9 @@ export const OrderDetailScreen: FC<OrderDetailScreenProps> = ({
 
   const order = detail.status === "done" ? detail.order : null;
   const replaces = order !== null && currentCode !== null && currentCode !== order.code;
+  const plan = useMemo(() => (order ? planTicketFields(order) : []), [order]);
+  const changes = useMemo(() => changedFieldKeys(plan, ticket), [plan, ticket]);
+  const changed = (key: string) => changes.has(key);
 
   const send = async () => {
     if (!order) return;
@@ -93,7 +106,7 @@ export const OrderDetailScreen: FC<OrderDetailScreenProps> = ({
     setIsSending(true);
     setSendError(null);
 
-    const ok = await onSend(buildTicketFields(order), order.code);
+    const ok = await onSend(plan, order.code);
 
     if (ok) {
       setConfirming(false);
@@ -150,9 +163,16 @@ export const OrderDetailScreen: FC<OrderDetailScreenProps> = ({
               {sendError}
             </p>
           )}
-          {order && order.code === currentCode && !sendError && (
+          {order && !sendError && (
             <p className="mt-1.5 text-xs leading-5 text-subtle">
-              Bu sipariş ticket'ta kayıtlı. Göndermek bilgileri günceller.
+              {changes.size === 0 ? (
+                "Ticket'taki bilgiler bu siparişle aynı."
+              ) : (
+                <>
+                  <span className="font-medium text-emerald-700">Yeşil</span> bilgiler ticket'ta
+                  güncellenecek.
+                </>
+              )}
             </p>
           )}
         </div>
@@ -189,7 +209,12 @@ export const OrderDetailScreen: FC<OrderDetailScreenProps> = ({
         {order && (
           <div className="divide-y divide-line">
             <section className="px-3 py-3">
-              <p className="text-[15px] font-semibold leading-5 text-ink">
+              <p
+                className={cn(
+                  "text-[15px] font-semibold leading-5",
+                  changed(FIELDS.status) && order.currentStatus ? "text-emerald-700" : "text-ink"
+                )}
+              >
                 {order.currentStatus ?? order.generalStatus ?? "Statü bilinmiyor"}
               </p>
               {order.currentStatus && order.generalStatus && (
@@ -198,27 +223,50 @@ export const OrderDetailScreen: FC<OrderDetailScreenProps> = ({
               {order.currentBranch && (
                 <p className="mt-2 text-xs leading-5 text-subtle">
                   Bulunduğu şube{" "}
-                  <span className="font-medium text-ink">{order.currentBranch}</span>
+                  <span
+                    className={cn(
+                      "font-medium",
+                      changed(FIELDS.currentBranch) ? "text-emerald-700" : "text-ink"
+                    )}
+                  >
+                    {order.currentBranch}
+                  </span>
                 </p>
               )}
             </section>
 
             <DetailSection title="Müşteri">
-              <DetailRow label="Ad soyad">{order.fullName}</DetailRow>
-              <DetailRow label="Telefon">{order.phone}</DetailRow>
+              <DetailRow label="Ad soyad" changed={changed(FIELDS.fullName)}>
+                {order.fullName}
+              </DetailRow>
+              <DetailRow label="Telefon" changed={changed(FIELDS.phone)}>
+                {order.phone}
+              </DetailRow>
               <DetailRow label="Ödeme">{order.orderStatus}</DetailRow>
             </DetailSection>
 
             <DetailSection title="Alım">
-              <DetailRow label="Adres">{formatAddress(order.pickup)}</DetailRow>
-              <DetailRow label="Şube">{order.pickup.branch}</DetailRow>
-              <DetailRow label="Beklenen">{formatExpected(order.pickup)}</DetailRow>
+              <DetailRow label="Adres" changed={changed(FIELDS.pickupAddress)}>
+                {formatAddress(order.pickup)}
+              </DetailRow>
+              <DetailRow label="Şube" changed={changed(FIELDS.pickupBranch)}>
+                {order.pickup.branch}
+              </DetailRow>
+              <DetailRow label="Beklenen" changed={changed(FIELDS.expectedPickup)}>
+                {formatExpected(order.pickup)}
+              </DetailRow>
             </DetailSection>
 
             <DetailSection title="Teslimat">
-              <DetailRow label="Adres">{formatAddress(order.delivery)}</DetailRow>
-              <DetailRow label="Şube">{order.delivery.branch}</DetailRow>
-              <DetailRow label="Beklenen">{formatExpected(order.delivery)}</DetailRow>
+              <DetailRow label="Adres" changed={changed(FIELDS.deliveryAddress)}>
+                {formatAddress(order.delivery)}
+              </DetailRow>
+              <DetailRow label="Şube" changed={changed(FIELDS.deliveryBranch)}>
+                {order.delivery.branch}
+              </DetailRow>
+              <DetailRow label="Beklenen" changed={changed(FIELDS.expectedDelivery)}>
+                {formatExpected(order.delivery)}
+              </DetailRow>
             </DetailSection>
 
             <DetailSection title="ATF">
@@ -226,7 +274,9 @@ export const OrderDetailScreen: FC<OrderDetailScreenProps> = ({
                 <p className="text-xs leading-5 text-subtle">Bu sipariş için ATF kaydı oluşmamış.</p>
               ) : (
                 <>
-                  <DetailRow label="ATF no">{order.atfNumbers.join(", ")}</DetailRow>
+                  <DetailRow label="ATF no" changed={changed(FIELDS.atfNumber)}>
+                    {order.atfNumbers.join(", ")}
+                  </DetailRow>
                   <DetailRow label="Paket">
                     {order.packages
                       .map((item) => item.product)
@@ -239,13 +289,13 @@ export const OrderDetailScreen: FC<OrderDetailScreenProps> = ({
 
             {order.sender && (
               <DetailSection title="Gönderici">
-                <PartyRows party={order.sender} />
+                <PartyRows party={order.sender} changed={changed(FIELDS.sender)} />
               </DetailSection>
             )}
 
             {order.receiver && (
               <DetailSection title="Alıcı">
-                <PartyRows party={order.receiver} />
+                <PartyRows party={order.receiver} changed={changed(FIELDS.receiver)} />
               </DetailSection>
             )}
           </div>

@@ -1,5 +1,7 @@
 import { FC, ReactNode } from "react";
 
+import { cn } from "@/lib/utils";
+
 export const DetailSection: FC<{ title: string; children: ReactNode }> = ({ title, children }) => {
   return (
     <section className="px-3 py-3">
@@ -11,14 +13,21 @@ export const DetailSection: FC<{ title: string; children: ReactNode }> = ({ titl
 
 /**
  * Label/value row; hidden when there's no value so empty API fields don't leave dashes behind.
+ * `changed` marks values that sending will write to the ticket.
  */
-export const DetailRow: FC<{ label: string; children: ReactNode }> = ({ label, children }) => {
+export const DetailRow: FC<{ label: string; changed?: boolean; children: ReactNode }> = ({
+  label,
+  changed,
+  children,
+}) => {
   if (children === null || children === undefined || children === "") return null;
 
   return (
     <div className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-2 text-xs leading-5">
       <dt className="text-subtle">{label}</dt>
-      <dd className="text-ink [overflow-wrap:anywhere]">{children}</dd>
+      <dd className={cn("[overflow-wrap:anywhere]", changed ? "font-medium text-emerald-700" : "text-ink")}>
+        {children}
+      </dd>
     </div>
   );
 };

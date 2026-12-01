@@ -8,9 +8,13 @@ import { Toast, ToastContent } from "@/components/toast";
 import { Screen, ScreenContent } from "@/components/ui/screen";
 import { useGrispi } from "@/contexts/grispi-context";
 import { grispiAPI } from "@/grispi/client/api";
-import { ORDER_CODE_FIELD } from "@/lib/ticket-fields";
+import {
+  describeSkipped,
+  ORDER_CODE_FIELD,
+  PlannedField,
+  resolveTicketFields,
+} from "@/lib/ticket-fields";
 import { isApiError } from "@/types/api.type";
-import { SetFieldPayload } from "@/types/grispi.type";
 import { MstsOrder } from "@/types/msts.type";
 
 import { LoadingScreen } from "./loading-screen";
@@ -75,8 +79,12 @@ export const HomeScreen = observer(() => {
     runSearch(requesterPhone);
   }, [requesterPhone, runSearch]);
 
-  const sendToTicket = async (fields: SetFieldPayload[], code: string) => {
+  const sendToTicket = async (plan: PlannedField[], code: string) => {
     if (!ticket) return false;
+
+    const { fields, skipped } = await resolveTicketFields(plan, (key) =>
+      grispiAPI.fields.getCategories(key)
+    );
 
     try {
       await grispiAPI.tickets.updateTicket(ticket.key, { fields });
@@ -86,7 +94,12 @@ export const HomeScreen = observer(() => {
 
     await refreshTicket();
     setSentCode(code);
-    setToast({ title: "Gönderildi", description: "Görmek için ticket'ı yenileyin." });
+    setToast({
+      title: "Gönderildi",
+      description: [describeSkipped(skipped), "Görmek için ticket'ı yenileyin."]
+        .filter(Boolean)
+        .join(" "),
+    });
 
     return true;
   };
@@ -119,6 +132,7 @@ export const HomeScreen = observer(() => {
           code={openOrder.code}
           phone={openOrder.phone}
           currentCode={currentCode}
+          ticket={ticket}
           onBack={() => setOpenOrder(null)}
           onSend={sendToTicket}
         />

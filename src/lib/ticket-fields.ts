@@ -1,10 +1,12 @@
+import { CategoryNode } from "@/grispi/client/fields";
+import { SetFieldPayload, Ticket } from "@/types/grispi.type";
 import { MstsLocation, MstsOrderDetail, MstsParty } from "@/types/msts.type";
-import { SetFieldPayload } from "@/types/grispi.type";
 
 export const ORDER_CODE_FIELD = "tu.siparis_kodu";
 
 // Not sent yet: tu.alnmama_sebebi (not in the MSTS response)
-const FIELDS = {
+export const FIELDS = {
+  orderCode: ORDER_CODE_FIELD,
   status: "tu.pratix_statu",
   atfNumber: "tu.atf_numarasi",
   fullName: "tu.ad_soyad",
@@ -20,6 +22,16 @@ const FIELDS = {
   expectedDelivery: "tu.beklenen_teslim_tarihi_ve_saati",
 };
 
+export interface PlannedField {
+  key: string;
+  /** Name shown to the agent when the field can't be sent */
+  name: string;
+  /** "" clears the field */
+  value: string | number;
+  /** CATEGORY fields: the label to find among the field's category nodes when value is unknown */
+  categoryLabel?: string;
+}
+
 /**
  * "Alım Yapıldı" -> "alim yapildi", so MSTS values match Grispi labels regardless of case and Turkish letters.
  */
@@ -32,7 +44,8 @@ const normalizeLabel = (label: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-// Category nodes of tu.pratix_statu ("Pratix Anlık Statü") in Horoz's tenant, matched to ANLIKSTATU
+// Category nodes of tu.pratix_statu ("Pratix Anlık Statü") in Horoz's tenant, matched to ANLIKSTATU.
+// Statuses missing here are looked up by label when sending.
 const STATUS_CATEGORY_IDS: Record<string, number> = Object.fromEntries(
   Object.entries({
     "Alım Yapıldı": 1910,
@@ -85,26 +98,117 @@ export function expectedAt(place: MstsLocation): number | null {
   return Date.parse(`${place.expectedDate}T${time}:00+03:00`);
 }
 
-/**
- * Every field is sent, empty ones as "" so values left from a previously sent order are cleared.
- */
-export function buildTicketFields(order: MstsOrderDetail): SetFieldPayload[] {
-  const values: Record<string, string | number | null> = {
-    [ORDER_CODE_FIELD]: order.code,
-    [FIELDS.status]: statusCategoryId(order.currentStatus)?.toString() ?? null,
-    [FIELDS.atfNumber]: order.atfNumbers.join(", "),
-    [FIELDS.fullName]: order.fullName,
-    [FIELDS.phone]: order.phone && /^\d+$/.test(order.phone) ? Number(order.phone) : null,
-    [FIELDS.pickupAddress]: formatAddress(order.pickup),
-    [FIELDS.pickupBranch]: order.pickup.branch,
-    [FIELDS.deliveryAddress]: formatAddress(order.delivery),
-    [FIELDS.deliveryBranch]: order.delivery.branch,
-    [FIELDS.currentBranch]: order.currentBranch,
-    [FIELDS.sender]: formatParty(order.sender),
-    [FIELDS.receiver]: formatParty(order.receiver),
-    [FIELDS.expectedPickup]: expectedAt(order.pickup),
-    [FIELDS.expectedDelivery]: expectedAt(order.delivery),
-  };
+const category = (key: string, name: string, label: string | null, id?: number | null): PlannedField => ({
+  key,
+  name,
+  value: id?.toString() ?? "",
+  categoryLabel: label ?? "",
+});
 
-  return Object.entries(values).map(([key, value]) => ({ key, value: value ?? "" }));
+/**
+ * Every field is planned, empty ones as "" so values left from a previously sent order are cleared.
+ */
+export function planTicketFields(order: MstsOrderDetail): PlannedField[] {
+  const value = (key: string, name: string, v: string | number | null): PlannedField => ({
+    key,
+    name,
+    value: v ?? "",
+  });
+
+  return [
+    value(FIELDS.orderCode, "Sipariş numarası", order.code),
+    category(FIELDS.status, "Statü", order.currentStatus, statusCategoryId(order.currentStatus)),
+    value(FIELDS.atfNumber, "ATF numarası", order.atfNumbers.join(", ")),
+    value(FIELDS.fullName, "Ad soyad", order.fullName),
+    value(FIELDS.phone, "Telefon", order.phone && /^\d+$/.test(order.phone) ? Number(order.phone) : null),
+    value(FIELDS.pickupAddress, "Çıkış adresi", formatAddress(order.pickup)),
+    category(FIELDS.pickupBranch, "Çıkış şube", order.pickup.branch),
+    value(FIELDS.deliveryAddress, "Varış adresi", formatAddress(order.delivery)),
+    category(FIELDS.deliveryBranch, "Varış şube", order.delivery.branch),
+    value(FIELDS.currentBranch, "Bulunduğu şube", order.currentBranch),
+    value(FIELDS.sender, "Gönderici", formatParty(order.sender)),
+    value(FIELDS.receiver, "Alıcı", formatParty(order.receiver)),
+    value(FIELDS.expectedPickup, "Beklenen alım", expectedAt(order.pickup)),
+    value(FIELDS.expectedDelivery, "Beklenen teslim", expectedAt(order.delivery)),
+  ];
+}
+
+/**
+ * Keys whose ticket value would change if the plan was sent.
+ */
+export function changedFieldKeys(plan: PlannedField[], ticket: Ticket | null): Set<string> {
+  const changed = new Set<string>();
+
+  for (const field of plan) {
+    const current = ticket?.fieldMap?.[field.key];
+    const isChanged =
+      field.categoryLabel !== undefined && field.value === ""
+        ? normalizeLabel(current?.userFriendlyValue ?? "") !== normalizeLabel(field.categoryLabel)
+        : (current?.serializedValue ?? "") !== String(field.value);
+
+    if (isChanged) changed.add(field.key);
+  }
+
+  return changed;
+}
+
+export interface SkippedField {
+  field: PlannedField;
+  /** missing: no category with that label; unavailable: the categories couldn't be loaded */
+  reason: "missing" | "unavailable";
+}
+
+/**
+ * Describes skipped fields for the agent, e.g. "Varış şube (MANİSA) Grispi'de seçenek olarak yok."
+ */
+export function describeSkipped(skipped: SkippedField[]): string | null {
+  const missing = skipped.filter((item) => item.reason === "missing");
+  const unavailable = skipped.filter((item) => item.reason === "unavailable");
+
+  return (
+    [
+      missing.length > 0 &&
+        `${missing.map(({ field }) => `${field.name} (${field.categoryLabel})`).join(", ")} Grispi'de seçenek olarak yok, gönderilmedi.`,
+      unavailable.length > 0 &&
+        `${unavailable.map(({ field }) => field.name).join(", ")} için Grispi seçenekleri alınamadı, gönderilmedi.`,
+    ]
+      .filter(Boolean)
+      .join(" ") || null
+  );
+}
+
+/**
+ * Turns the plan into PATCH fields. Category labels are matched to the field's nodes by name; fields whose
+ * label isn't found (or whose nodes can't be loaded) are left out instead of failing the whole update.
+ */
+export async function resolveTicketFields(
+  plan: PlannedField[],
+  getCategories: (fieldKey: string) => Promise<CategoryNode[]>
+): Promise<{ fields: SetFieldPayload[]; skipped: SkippedField[] }> {
+  const fields: SetFieldPayload[] = [];
+  const skipped: SkippedField[] = [];
+
+  for (const field of plan) {
+    if (field.categoryLabel === undefined || field.value !== "" || field.categoryLabel === "") {
+      fields.push({ key: field.key, value: field.value });
+      continue;
+    }
+
+    try {
+      const label = normalizeLabel(field.categoryLabel);
+      const node = (await getCategories(field.key)).find(
+        (item) => item.active !== false && normalizeLabel(item.label) === label
+      );
+
+      if (node) {
+        fields.push({ key: field.key, value: node.fullIdPath ?? String(node.id) });
+      } else {
+        skipped.push({ field, reason: "missing" });
+      }
+    } catch {
+      skipped.push({ field, reason: "unavailable" });
+    }
+  }
+
+  return { fields, skipped };
 }
